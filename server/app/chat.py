@@ -6,8 +6,7 @@ import os
 import json
 import asyncio
 import google.generativeai as genai
-from groq import AsyncGroq
-from mistralai import Mistral
+from openai import AsyncOpenAI
 from datetime import datetime
 from beanie import PydanticObjectId
 from .utils import handle_file_upload, image_part
@@ -22,8 +21,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
-groq_client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"), timeout=30, max_retries=0) if os.getenv("GROQ_API_KEY") else None
-mistral_client = Mistral(api_key=os.getenv("MISTRAL_API_KEY"))
+openrouter_client = AsyncOpenAI(
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+    base_url="https://openrouter.ai/api/v1",
+    timeout=30,
+    max_retries=0,
+) if os.getenv("OPENROUTER_API_KEY") else None
 
 hf_token = os.getenv("HF_API_KEY")
 
@@ -73,8 +76,7 @@ OUTPUT GUIDELINES:
 """
 
 GEMINI_PROMPT = BASE_CONSTRAINTS
-GROQ_PROMPT = BASE_CONSTRAINTS
-MISTRAL_PROMPT = BASE_CONSTRAINTS
+BACKUP_PROMPT = BASE_CONSTRAINTS
 
 def is_live_data_query(message: str) -> bool:
     import re
@@ -118,39 +120,17 @@ def provider_messages(prompt, history, context, persona):
     return messages
 
 
-async def call_mistral(prompt, history, websocket, context):
+async def call_openrouter(prompt, history, websocket, context):
     full = ""
     try:
-        await safe_send(websocket, {"type": "model", "content": "Mistral"})
-        stream = await mistral_client.chat.stream_async(
-            model="mistral-small-latest",
-            messages=provider_messages(prompt, history, context, MISTRAL_PROMPT),
-            timeout_ms=30000)
-        async with stream:
-            async for chunk in stream:
-                text = chunk.data.choices[0].delta.content
-                if isinstance(text, str):
-                    full += text
-                    await safe_send(websocket, {"type": "chunk", "content": text})
-        if not full:
-            raise ValueError("Empty Mistral response")
-        return full
-    except Exception:
-        logger.exception("Mistral request failed")
-        message = "\nResponse interrupted. Please try again." if full else "The AI services are temporarily unavailable. Please try again."
-        await safe_send(websocket, {"type": "chunk", "content": message})
-        return full + message
-
-
-async def call_groq(prompt, history, websocket, context):
-    full = ""
-    try:
-        if groq_client is None:
-            raise ValueError("Groq is not configured")
-        await safe_send(websocket, {"type": "model", "content": "Groq"})
-        stream = await groq_client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=provider_messages(prompt, history, context, GROQ_PROMPT), stream=True)
+        if openrouter_client is None:
+            raise ValueError("OpenRouter free backup is not configured")
+        await safe_send(websocket, {"type": "model", "content": "OpenRouter Free"})
+        stream = await openrouter_client.chat.completions.create(
+            model="openrouter/free",
+            messages=provider_messages(prompt, history, context, BACKUP_PROMPT),
+            stream=True,
+        )
         async with stream:
             async for chunk in stream:
                 if chunk.choices:
@@ -159,15 +139,17 @@ async def call_groq(prompt, history, websocket, context):
                         full += text
                         await safe_send(websocket, {"type": "chunk", "content": text})
         if not full:
-            raise ValueError("Empty Groq response")
+            raise ValueError("Empty OpenRouter response")
         return full
     except Exception:
-        logger.exception("Groq request failed")
+        logger.exception("OpenRouter free backup request failed")
         if full:
             text = "\nResponse interrupted. Please try again."
             await safe_send(websocket, {"type": "chunk", "content": text})
             return full + text
-        return await call_mistral(prompt, history, websocket, context)
+        text = "The AI services are temporarily unavailable. Please try again."
+        await safe_send(websocket, {"type": "chunk", "content": text})
+        return text
 
 
 async def call_gemini(prompt, history, websocket, context, attachments):
@@ -243,12 +225,19 @@ async def call_gemini(prompt, history, websocket, context, attachments):
             await safe_send(websocket, {"type": "chunk", "content": text})
             return full + text
         await safe_send(websocket, {"type": "status", "content": "Trying a backup model..."})
-        return await call_groq(prompt, history, websocket, context)
+        backup_context = context
+        if is_live_data_query(prompt):
+            try:
+                results = await asyncio.wait_for(search_web_consensus(prompt), 15)
+                backup_context += f"\nLIVE WEB RESULTS:\n{results}"
+            except Exception:
+                logger.exception("Backup web search failed")
+        return await call_openrouter(prompt, history, websocket, backup_context)
 
 
 async def backup_title(prompt):
-    response = await groq_client.chat.completions.create(
-        model="openai/gpt-oss-120b",
+    response = await openrouter_client.chat.completions.create(
+        model="openrouter/free",
         messages=[{"role": "system", "content": TITLE_INSTRUCTIONS},
                   {"role": "user", "content": prompt}],
         temperature=0.2, max_tokens=96)
@@ -270,7 +259,7 @@ async def update_generated_title(session_id, user):
         answer = "\n".join(m.content for m in messages if m.role == "assistant")
         attachments = [a for m in messages if m.role == "user" for a in m.attachments]
         title = await generate_title(title_model, user_text, answer, attachments,
-                                     fallback=backup_title if groq_client else None)
+                                     fallback=backup_title if openrouter_client else None)
         if not title:
             logger.warning("Title provider returned no usable title for %s", session_id)
             return

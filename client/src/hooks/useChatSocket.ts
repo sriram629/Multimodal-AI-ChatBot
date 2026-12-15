@@ -121,7 +121,7 @@ export const useChatSocket = (chatId: string | undefined) => {
       try { data = JSON.parse(event.data); } catch { clearStopping(); setStatus(null); setError("An unreadable response arrived. Please try again."); setIsStreaming(false); return; }
       if (stopping.current && ['start', 'status', 'chunk', 'model'].includes(data.type)) return;
       if (data.type === "model") {
-        if (["Gemini", "Groq", "Mistral"].includes(data.content)) setModel(data.content);
+        if (["Gemini", "OpenRouter Free"].includes(data.content)) setModel(data.content);
         setStatus(null);
         return;
       }

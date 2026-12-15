@@ -27,7 +27,30 @@ mistral_client = Mistral(api_key=os.getenv("MISTRAL_API_KEY"))
 
 hf_token = os.getenv("HF_API_KEY")
 
-gemini_model = genai.GenerativeModel("gemini-3.5-flash-lite")
+GEMINI_SEARCH_TOOL = {
+    "function_declarations": [{
+        "name": "search_web",
+        "description": "Search the web for current or time-sensitive facts, including cryptocurrency and stock prices. Use this when the user asks for a current price or other live information.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "A focused web search query."}
+            },
+            "required": ["query"],
+        },
+    }]
+}
+gemini_model = genai.GenerativeModel(
+    "gemini-3.5-flash-lite",
+    tools=[GEMINI_SEARCH_TOOL],
+    system_instruction=(
+        "Answer the user's request directly. Do not introduce yourself or mention the model. "
+        "For current or time-sensitive questions, use the provided web search tool and base "
+        "the answer on its results. If search results are unavailable, say that current data "
+        "could not be verified. Do not claim that you are searching or suggest that the user "
+        "search elsewhere when the tool is available."
+    ),
+)
 TITLE_INSTRUCTIONS = (
     "Create a short, recognizable sidebar title for a conversation. "
     "Use 3–6 words, at most 60 characters, in the user's language. "
@@ -40,20 +63,28 @@ title_model = genai.GenerativeModel(
     os.getenv("TITLE_MODEL", "gemini-3.5-flash-lite"), system_instruction=TITLE_INSTRUCTIONS)
 title_jobs = TitleJobs()
 
-current_date = datetime.now().strftime("%A, %B %d, %Y")
-
 BASE_CONSTRAINTS = """
-STRICT OUTPUT GUIDELINES:
-1. TABLES: Use Markdown tables for all data comparisons and structured lists.
-2. MATH: Use $...$ for inline and $$...$$ for block LaTeX formulas.
-3. CODE: Specify the language (e.g., ```typescript) for syntax highlighting.
-4. IMAGES: If asked to create an image, acknowledge that the vision engine is processing it.
-5. TONE: Professional, objective, and dense with information. Bold key concepts.
+OUTPUT GUIDELINES:
+1. Use Markdown tables for data comparisons when they improve clarity.
+2. Use $...$ for inline and $$...$$ for block LaTeX formulas.
+3. Mark code blocks with the appropriate language.
+4. For image requests, state that image generation is processing.
+5. Use a professional, direct tone.
 """
 
-GEMINI_PROMPT = f"Persona: Gemini. Date: {current_date}. {BASE_CONSTRAINTS}"
-GROQ_PROMPT = f"Persona: Gemini (via Groq). Date: {current_date}. {BASE_CONSTRAINTS}"
-MISTRAL_PROMPT = f"Persona: Gemini (via Mistral). Date: {current_date}. {BASE_CONSTRAINTS}"
+GEMINI_PROMPT = BASE_CONSTRAINTS
+GROQ_PROMPT = BASE_CONSTRAINTS
+MISTRAL_PROMPT = BASE_CONSTRAINTS
+
+def is_live_data_query(message: str) -> bool:
+    import re
+    return bool(re.search(
+        r"\b(current|currently|latest|today|now|live|price|stock|share price|"
+        r"exchange rate|bitcoin|btc|ethereum|eth|crypto|weather|score|standings)\b",
+        message,
+        re.IGNORECASE,
+    ))
+
 
 async def safe_send(websocket: WebSocket, data: dict):
     try:
@@ -148,7 +179,45 @@ async def call_gemini(prompt, history, websocket, context, attachments):
     try:
         await safe_send(websocket, {"type": "model", "content": "Gemini"})
         chat = gemini_model.start_chat(history=history)
-        stream = await chat.send_message_async(parts, stream=True)
+        if is_live_data_query(prompt):
+            response = await chat.send_message_async(
+                parts,
+                stream=False,
+                tool_config={"function_calling_config": {"mode": "ANY"}},
+            )
+            function_calls = []
+            for candidate in getattr(response, "candidates", []):
+                for part in candidate.content.parts:
+                    function_call = getattr(part, "function_call", None)
+                    if function_call and function_call.name == "search_web":
+                        function_calls.append(function_call)
+
+            if function_calls:
+                function_responses = []
+                for function_call in function_calls:
+                    arguments = dict(function_call.args)
+                    query = str(arguments.get("query") or prompt)[:1000]
+                    search_results = await search_web_consensus(query)
+                    function_responses.append(genai.protos.Part(
+                        function_response=genai.protos.FunctionResponse(
+                            name="search_web",
+                            response={"results": search_results},
+                        )
+                    ))
+                stream = await chat.send_message_async(function_responses, stream=True)
+            else:
+                answer = getattr(response, "text", None)
+                if not answer:
+                    raise ValueError("Gemini did not return a response or a search call")
+                full = answer
+                await safe_send(websocket, {"type": "chunk", "content": answer})
+                return full
+        else:
+            stream = await chat.send_message_async(
+                parts, stream=True,
+                tool_config={"function_calling_config": {"mode": "NONE"}},
+            )
+
         async for chunk in stream:
             if chunk.text:
                 full += chunk.text

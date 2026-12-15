@@ -149,7 +149,7 @@ async def call_groq(prompt, history, websocket, context):
             raise ValueError("Groq is not configured")
         await safe_send(websocket, {"type": "model", "content": "Groq"})
         stream = await groq_client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             messages=provider_messages(prompt, history, context, GROQ_PROMPT), stream=True)
         async with stream:
             async for chunk in stream:
@@ -204,7 +204,11 @@ async def call_gemini(prompt, history, websocket, context, attachments):
                             response={"results": search_results},
                         )
                     ))
-                stream = await chat.send_message_async(function_responses, stream=True)
+                stream = await chat.send_message_async(
+                    function_responses,
+                    stream=True,
+                    tool_config={"function_calling_config": {"mode": "NONE"}},
+                )
             else:
                 answer = getattr(response, "text", None)
                 if not answer:
@@ -219,9 +223,14 @@ async def call_gemini(prompt, history, websocket, context, attachments):
             )
 
         async for chunk in stream:
-            if chunk.text:
-                full += chunk.text
-                await safe_send(websocket, {"type": "chunk", "content": chunk.text})
+            try:
+                text = chunk.text
+            except ValueError:
+                logger.warning("Gemini returned a non-text part in its response stream")
+                continue
+            if text:
+                full += text
+                await safe_send(websocket, {"type": "chunk", "content": text})
         if not full:
             raise ValueError("Empty Gemini response")
         return full
@@ -239,7 +248,7 @@ async def call_gemini(prompt, history, websocket, context, attachments):
 
 async def backup_title(prompt):
     response = await groq_client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "system", "content": TITLE_INSTRUCTIONS},
                   {"role": "user", "content": prompt}],
         temperature=0.2, max_tokens=96)

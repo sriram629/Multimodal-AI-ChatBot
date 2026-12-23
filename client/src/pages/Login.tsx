@@ -41,7 +41,7 @@ const Login = () => {
         window.history.replaceState(
           {},
           document.title,
-          window.location.pathname
+          window.location.pathname,
         );
         setIsLoading(true);
         loginWithGoogle(accessToken)
@@ -65,7 +65,6 @@ const Login = () => {
 
   const handleGoogleClick = () => {
     const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-
     if (!CLIENT_ID || CLIENT_ID.includes("your-google-client-id")) {
       toast.error("Google Client ID is missing in .env file");
       return;

@@ -3,17 +3,19 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Copy, Pencil, Check, X, RefreshCw, FileText } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import logo from "@/assets/transparent-logo.png";
-import ReactMarkdown from "react-markdown";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import MessageImage from "./MessageImage";
+import MermaidBlock from "./MermaidBlock";
+
+const SyntaxHighlighter = lazy(() => import("react-syntax-highlighter/dist/esm/prism"));
 
 interface Attachment {
   type: "image" | "file";
@@ -185,6 +187,11 @@ const ChatMessage = ({
               </div>
             ) : (
               <ReactMarkdown
+                urlTransform={(url, key, node) =>
+                  node.tagName === "img" && key === "src" && url.length <= 6000100 &&
+                  /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)
+                    ? url : defaultUrlTransform(url)
+                }
                 remarkPlugins={[remarkGfm, remarkMath]}
                 rehypePlugins={[
                   [
@@ -240,6 +247,9 @@ const ChatMessage = ({
                   code({ className, children }: any) {
                     const match = /language-(\w+)/.exec(className || "");
                     const codeString = String(children).replace(/\n$/, "");
+                    if (match?.[1]?.toLowerCase() === "mermaid" && !isLoading) {
+                      return <MermaidBlock source={codeString} />;
+                    }
                     return match || String(children).endsWith("\n") ? (
                       <div className="rounded-lg overflow-hidden border border-border bg-[#0d1117] w-full shadow-xl my-6">
                         <div className="flex items-center justify-between bg-zinc-900/90 px-4 py-2.5 border-b border-border/40">
@@ -262,20 +272,22 @@ const ChatMessage = ({
                             </button>
                           )}
                         </div>
-                        <SyntaxHighlighter
-                          style={vscDarkPlus}
-                          language={match?.[1] || "text"}
-                          PreTag="div"
-                          customStyle={{
-                            margin: 0,
-                            padding: "1.5rem",
-                            background: "transparent",
-                            fontSize: "13px",
-                            lineHeight: "1.7",
-                          }}
-                        >
-                          {codeString}
-                        </SyntaxHighlighter>
+                        <Suspense fallback={<pre className="overflow-x-auto p-6 text-[13px]"><code>{codeString}</code></pre>}>
+                          <SyntaxHighlighter
+                            style={vscDarkPlus}
+                            language={match?.[1] || "text"}
+                            PreTag="div"
+                            customStyle={{
+                              margin: 0,
+                              padding: "1.5rem",
+                              background: "transparent",
+                              fontSize: "13px",
+                              lineHeight: "1.7",
+                            }}
+                          >
+                            {codeString}
+                          </SyntaxHighlighter>
+                        </Suspense>
                       </div>
                     ) : (
                       <code

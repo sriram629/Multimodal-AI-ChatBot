@@ -33,7 +33,11 @@ def parse_upload(data, filename):
     try:
         if extension == ".pdf":
             reader = PyPDF2.PdfReader(io.BytesIO(data))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
+            text = "\n\n".join(
+                f"[Page {page_number}]\n{page_text}"
+                for page_number, page in enumerate(reader.pages, start=1)
+                if (page_text := page.extract_text() or "").strip()
+            )
         elif extension in (".txt", ".md", ".py", ".js"):
             text = data.decode("utf-8-sig")
         else:

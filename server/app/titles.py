@@ -38,7 +38,8 @@ def is_placeholder_title(title):
 
 
 def needs_title(session):
-    return not session.title_is_custom and is_placeholder_title(session.title)
+    title = getattr(session, "title", None)
+    return title is not None and not getattr(session, "title_is_custom", False) and is_placeholder_title(title)
 
 
 class TitleJobs:
